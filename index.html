@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Script approval</title>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;700&family=Newsreader:opsz,wght@6..72,400&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0}
+:root{--line:#ffffff1f;--soft:#b9b2d6;--a:#8f7bff;--gold:#f2c46d}
+body{height:100vh;height:100dvh;display:flex;justify-content:center;font:14px Manrope,system-ui,sans-serif;color:#f6f3ff;color-scheme:dark;
+ background:radial-gradient(90% 50% at 0 0,#4b2a9e99,transparent),radial-gradient(80% 45% at 100% 100%,#0f766e80,transparent),#100c24}
+main{width:100%;max-width:560px;height:100%;min-height:0;display:flex;flex-direction:column;gap:12px;padding:14px 16px calc(14px + env(safe-area-inset-bottom))}
+header,.row{display:flex;gap:10px}
+button,select,textarea,input{font:inherit;color:inherit;border:1px solid var(--line);border-radius:14px;background:#ffffff0d;padding:0 14px;min-height:46px}
+button{font-weight:700;cursor:pointer}
+button:active{transform:scale(.98)}
+button:focus-visible,select:focus-visible,textarea:focus-visible,input:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+header button{width:46px;flex:none;padding:0;font-size:20px}
+header select,.row>*{flex:1;min-width:0}
+select{text-overflow:ellipsis}option{background:#1c1638}
+#meta{display:flex;justify-content:space-between;gap:10px;color:var(--soft)}
+#meta a{color:var(--gold);text-decoration:none;white-space:nowrap}
+article{flex:1;min-height:120px;overflow:auto;padding:24px 22px;border-radius:24px;background:#fbf8f2;color:#221c36;font:400 21px/1.65 Newsreader,Georgia,serif;white-space:pre-wrap;box-shadow:0 20px 50px #0007}
+article span{border-radius:4px;transition:background .2s}
+article span.on{background:#ffe2a3}
+.seg{display:flex;gap:4px;padding:4px;border:1px solid var(--line);border-radius:18px}
+.seg button{flex:1;border:0;background:none;color:var(--soft)}
+.seg button.sel{background:var(--a);color:#fff}
+.seg #stop{flex:0 0 64px}
+#ok{flex:2;border:0;background:linear-gradient(135deg,#34d399,#0d9488);color:#04231c}
+#no{border-color:#fb718599;color:#fda4af}
+textarea{resize:none;padding:11px 14px;height:48px}
+#send{flex:none}
+#voice{min-height:38px;color:var(--soft);border:0;background:none;padding:0}
+dialog{margin:auto;width:min(92vw,520px);max-height:90dvh;padding:22px;border:1px solid var(--line);border-radius:22px;background:#1c1638;color:inherit;line-height:1.6}
+dialog::backdrop{background:#0009}
+dialog>*{margin-bottom:12px;width:100%}
+pre{font-size:11px;overflow:auto;max-height:28vh;background:#0006;padding:12px;border-radius:12px}
+article{touch-action:pan-y}
+/* small motion */
+article{user-select:none}
+#stamp{position:fixed;left:50%;top:40%;translate:-50% -50%;rotate:-10deg;padding:10px 26px;border:4px solid;border-radius:16px;font-size:34px;font-weight:700;background:#fffffff2;pointer-events:none;opacity:0}
+.seg button,#ok,#no,#send{transition:background .25s,color .25s,scale .15s}
+.seg.playing .sel::after{content:'';display:inline-block;width:8px;height:8px;margin-left:8px;border-radius:50%;background:#fff;animation:pulse .9s ease-in-out infinite alternate}
+@keyframes pulse{to{scale:1.6;opacity:.35}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+#meta{align-items:center}
+#meta #status{flex:1}
+#more{min-height:32px;width:36px;padding:0;border:0;background:none;color:var(--soft);font-size:22px;opacity:.6}
+#menu label select{display:block;width:100%;margin-top:4px}
+</style>
+</head>
+<body>
+<main>
+  <div id="meta"><span id="status">Loading scripts…</span><a id="video" target="_blank" rel="noopener">Watch reference</a><button id="more" aria-label="Menu">⋯</button></div>
+  <article id="text"></article>
+  <div class="seg"><button id="ours">▶︎ Our script</button><button id="ref">▶︎ Ref script</button><button id="stop" aria-label="Stop audio">■</button></div>
+  <div class="row"><textarea id="comment" rows="1" aria-label="Comment" placeholder="Add a comment"></textarea><button id="send">Save</button></div>
+  <div class="row"><button id="no">Reject</button><button id="ok">Approve</button></div>
+</main>
+<div id="stamp" aria-hidden="true"></div>
+
+<dialog id="menu">
+  <label>Script<select id="pick"></select></label>
+  <label>Voice<select id="voice"></select></label>
+  <button id="gear">Sheet setup</button>
+  <button id="close">Close</button>
+</dialog>
+
+<dialog id="setup">
+  <p><b>One-time setup to save into the sheet</b><br>1. In the sheet: Extensions → Apps Script. Paste the code below and save.<br>2. Deploy → New deployment → Web app. Execute as <b>Me</b>, access <b>Anyone</b>.<br>3. Authorise, then paste the /exec URL here.</p>
+  <pre id="gas"></pre>
+  <button id="copy">Copy code</button>
+  <input id="url" placeholder="https://script.google.com/macros/s/…/exec">
+  <button id="done">Save URL</button>
+</dialog>
+
+<script type="text/plain" id="code">function doGet(e) {
+  const p = e.parameter;
+  let out = { ok: false };
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);                       // avoid two writes colliding
+  try {
+    const sh = SpreadsheetApp.getActiveSpreadsheet().getSheets()[0];
+    const head = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
+    const col = name => {                     // find or create a column
+      let i = head.indexOf(name);
+      if (i < 0) { head.push(name); i = head.length - 1; sh.getRange(1, i + 1).setValue(name); }
+      return i + 1;
+    };
+    const ids = sh.getRange(1, 1, sh.getLastRow(), 1).getValues().map(r => String(r[0]));
+    const row = ids.indexOf(p.id) + 1;        // match on the # column
+    if (row > 1) {
+      if (p.status) sh.getRange(row, col('Status')).setValue(p.status);
+      if ('comment' in p)                     // leading ' stops formula injection
+        sh.getRange(row, col('Comment')).setValue(p.comment ? "'" + p.comment : '');
+      out.ok = true;
+    }
+  } finally { lock.releaseLock(); }
+  return ContentService.createTextOutput(p.callback + '(' + JSON.stringify(out) + ')')
+    .setMimeType(ContentService.MimeType.JAVASCRIPT);
+}</script>
+
+<script>
+const SHEET = '19C2EugOo9iQkLl3SJlV6yCmOXD7byCWOV4WKMp-QZGo';
+const SCRIPT_URL = ''; // optional: hardcode your /exec URL so every device has it
+const $ = id => document.getElementById(id);
+let rows = [], i = 0, voices = [];
+
+const store = {
+  get: k => { try { return localStorage.getItem(k) } catch { return null } },
+  set: (k, v) => { try { localStorage.setItem(k, v) } catch {} }
+};
+let api = SCRIPT_URL || store.get('api') || '';
+
+// JSONP: works even when this file is opened straight from disk
+function jsonp(url, param) {
+  return new Promise((res, rej) => {
+    const fn = 'cb' + Date.now() + Math.floor(Math.random() * 1e6), s = document.createElement('script');
+    const end = () => { clearTimeout(t); delete window[fn]; s.remove() };
+    const t = setTimeout(() => { end(); rej() }, 20000);
+    window[fn] = d => { end(); res(d) };
+    s.onerror = () => { end(); rej() };
+    s.src = url + param + fn;
+    document.body.append(s);
+  });
+}
+
+async function load() {
+  try {
+    const d = await jsonp(`https://docs.google.com/spreadsheets/d/${SHEET}/gviz/tq?headers=1&`, 'tqx=responseHandler:');
+    const heads = d.table.cols.map(c => c.label.trim());
+    rows = d.table.rows.map(r => Object.fromEntries(heads.map((h, n) => [h, r.c[n]?.v ?? ''])))
+                       .filter(r => r['Our Script (Victor Stark Style)']);
+    $('pick').replaceChildren(...rows.map((r, n) => new Option('', n)));
+    rows.forEach((_, n) => label(n));
+    const first = rows.findIndex(r => !r.Status); // resume at first unreviewed
+    show(first < 0 ? 0 : first);
+  } catch { $('status').textContent = 'Couldn’t load the sheet. Check internet and sharing, then reload.' }
+}
+
+function label(n) {
+  const r = rows[n], mark = { Approved: '✓', Rejected: '✕' }[r.Status] || '•';
+  $('pick').options[n].text = `${mark} ${r['#']}. ${r.Category} (${r['CTA Keyword']})`;
+}
+
+function show(n) {
+  if (!rows.length) return;
+  speechSynthesis.cancel();
+  i = (n + rows.length) % rows.length;
+  $('pick').value = i;
+  $('video').href = /^https:\/\//.test(rows[i]['Reference Video Link']) ? rows[i]['Reference Video Link'] : '#';
+  $('comment').value = rows[i].Comment || '';
+  $('status').textContent = `${i + 1} of ${rows.length}: ${rows[i].Status || 'Pending'}`;
+  view(false);
+}
+
+function view(isRef) {
+  const t = rows[i][isRef ? 'Reference Script' : 'Our Script (Victor Stark Style)'];
+  const parts = String(t).replace(/<br>/g, '\n').match(/[^.!?\n]+[.!?]*|[.!?\n]+/g) || [];
+  $('text').replaceChildren(...parts.map(x => Object.assign(document.createElement('span'), { textContent: x })));
+  $('ours').className = isRef ? '' : 'sel';
+  $('ref').className = isRef ? 'sel' : '';
+  $('text').scrollTop = 0;
+}
+
+// Male neural voices first (Microsoft Edge exposes these)
+const MALE = /(Andrew|Brian|Christopher|Guy|Eric|Roger|Steffan|Prabhat|Ryan).*(Natural|Online)/i;
+const FALLBACK = /Daniel|Aaron|Rishi|David|Mark|Male/;
+function loadVoices() {
+  const score = v => MALE.test(v.name) ? 0 : FALLBACK.test(v.name) ? 1 : 2;
+  voices = speechSynthesis.getVoices().filter(v => v.lang.startsWith('en')).sort((a, b) => score(a) - score(b));
+  $('voice').replaceChildren(...voices.map((v, n) => new Option(v.name.replace('Microsoft ', ''), n)));
+  if (!voices.length) $('voice').add(new Option('Device default', ''));
+  const saved = voices.findIndex(v => v.name === store.get('voice'));
+  if (saved >= 0) $('voice').value = saved;
+}
+
+function play(isRef) {
+  if (!rows.length) return;
+  speechSynthesis.cancel();
+  view(isRef);
+  // one utterance per sentence, so long scripts don't cut off
+  for (const el of $('text').children) {
+    if (!/\w/.test(el.textContent)) continue;
+    const u = new SpeechSynthesisUtterance(el.textContent);
+    u.onstart = () => { el.classList.add('on'); el.scrollIntoView({ block: 'nearest' }) };
+    u.onend = u.onerror = () => el.classList.remove('on');
+    const v = voices[$('voice').value];
+    if (v) { u.voice = v; u.lang = v.lang }
+    speechSynthesis.speak(u);
+  }
+}
+
+function stamp(status) {
+  const el = $('stamp');
+  el.textContent = status;
+  el.style.color = status === 'Approved' ? '#0d9488' : '#e11d48';
+  el.animate([{ opacity: 0, scale: 2 }, { opacity: 1, scale: 1, offset: .25 },
+              { opacity: 1, scale: 1, offset: .8 }, { opacity: 0, scale: .95 }], 1100);
+  navigator.vibrate?.(30);
+}
+
+// pulsing dot on the active button while audio plays
+setInterval(() => $('ours').parentElement.classList.toggle('playing', speechSynthesis.speaking), 250);
+
+async function save(status) {
+  if (!rows.length) return;
+  if (!api) return $('setup').showModal();
+  const n = i, comment = $('comment').value.trim();
+  const q = new URLSearchParams({ id: rows[n]['#'], comment, ...(status && { status }) });
+  $('status').textContent = 'Saving…';
+  try {
+    const out = await jsonp(`${api}?${q}&`, 'callback=');
+    if (!out.ok) throw 0;
+    rows[n].Comment = comment;
+    if (status) rows[n].Status = status;
+    label(n);
+    if (status) stamp(status);
+    if (i === n) $('status').textContent = `Saved to sheet: ${rows[n].Status || 'comment'}`;
+  } catch { $('status').textContent = 'Not saved. Check the URL in ⋯ → Sheet setup and the deployment access.' }
+}
+
+$('more').onclick = () => $('menu').showModal();
+$('close').onclick = () => $('menu').close();
+// arrow keys replace the old buttons on a laptop
+document.onkeydown = e => {
+  if (e.target.matches('textarea,input,select') || document.querySelector('dialog[open]')) return;
+  if (e.key === 'ArrowLeft') show(i - 1);
+  if (e.key === 'ArrowRight') show(i + 1);
+};
+$('pick').onchange = e => { show(+e.target.value); $('menu').close() };
+$('ours').onclick = () => play(false);
+$('ref').onclick = () => play(true);
+$('stop').onclick = () => speechSynthesis.cancel();
+$('ok').onclick = () => save('Approved');
+$('no').onclick = () => save('Rejected');
+$('send').onclick = () => save();
+$('voice').onchange = e => store.set('voice', voices[e.target.value].name);
+$('gear').onclick = () => { $('menu').close(); $('setup').showModal() };
+$('gas').textContent = $('code').textContent;
+$('url').value = api;
+$('copy').onclick = () => navigator.clipboard.writeText($('code').textContent);
+$('done').onclick = () => { api = $('url').value.trim(); store.set('api', api); $('setup').close() };
+
+// Swipe left = next script, swipe right = previous (also works with a mouse drag)
+let start = null;
+const card = $('text');
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const settle = () => { card.style.transform = '' };
+card.onpointerdown = e => { start = { x: e.clientX, y: e.clientY }; card.setPointerCapture(e.pointerId) };
+card.onpointermove = e => {
+  if (!start || calm) return;
+  const x = e.clientX - start.x;
+  if (Math.abs(x) > Math.abs(e.clientY - start.y)) card.style.transform = `translateX(${x}px) rotate(${x / 40}deg)`;
+};
+card.onpointercancel = () => { start = null; settle() };
+card.onpointerup = e => {
+  if (!start) return;
+  const dx = e.clientX - start.x, dy = e.clientY - start.y;
+  start = null;
+  const from = card.style.transform;
+  settle();
+  // ignore taps and mostly-vertical scrolling
+  if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5) {
+    if (from) card.animate([{ transform: from }, { transform: 'none' }], 200); // spring back
+    return;
+  }
+  show(i + (dx < 0 ? 1 : -1));
+  if (!calm)
+    card.animate([{ transform: `translateX(${dx < 0 ? 110 : -110}%) rotate(${dx < 0 ? 6 : -6}deg)`, opacity: 0 }, { transform: 'none', opacity: 1 }], 300);
+};
+
+speechSynthesis.onvoiceschanged = loadVoices;
+loadVoices();
+load();
+</script>
+</body>
+</html>
