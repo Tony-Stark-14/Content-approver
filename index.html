@@ -69,13 +69,25 @@ article{padding:22px 20px;border:1px solid var(--line);border-radius:14px;letter
 @media (min-width:720px){article{padding:40px 48px}}
 @media (min-width:1040px){.dock{padding:10px}}
 dialog [hidden]{display:none}
+#card{flex:1;min-height:0;display:flex;flex-direction:column;border:1px solid var(--line);border-radius:14px;overflow:hidden}
+#tools{display:flex;justify-content:flex-end;gap:6px;padding:8px;border-bottom:1px solid var(--line)}
+#tools button{min-height:34px;padding:0 14px;border-radius:8px;font-size:13px}
+#tools #saveText{background:var(--ink);border-color:var(--ink);color:#fff}
+#card article{border:0;border-radius:0;padding-top:20px}
+#editor{flex:1;min-height:0;width:100%;height:auto;border:0;border-radius:0;outline:0;resize:none;padding:20px;font-size:20px;line-height:1.85;background:#fcfcfc}
+[hidden]{display:none!important}
+@media (min-width:720px){#editor{padding:20px 48px;font-size:22px}}
 </style>
 </head>
 <body>
 <main>
   <div id="meta"><span id="status">Loading scripts…</span><a id="video" target="_blank" rel="noopener">Watch reference</a><button id="more" aria-label="Menu">⋯</button></div>
   <div id="bar" aria-hidden="true"><div id="fill"></div></div>
-  <article id="text"></article>
+  <div id="card">
+    <div id="tools"><button id="copyText">Copy</button><button id="edit">Edit</button><button id="cancel" hidden>Cancel</button><button id="saveText" hidden>Save to sheet</button></div>
+    <article id="text"></article>
+    <textarea id="editor" aria-label="Script text" hidden></textarea>
+  </div>
   <div class="dock">
   <div class="seg"><button id="ours">▶︎ Our script</button><button id="ref">▶︎ Ref script</button><button id="stop" aria-label="Stop audio">■</button></div>
   <div class="row"><textarea id="comment" rows="1" aria-label="Comment" placeholder="Add a comment"></textarea><button id="send">Save</button></div>
@@ -132,6 +144,27 @@ dialog [hidden]{display:none}
   } finally { lock.releaseLock(); }
   return ContentService.createTextOutput(p.callback + '(' + JSON.stringify(out) + ')')
     .setMimeType(ContentService.MimeType.JAVASCRIPT);
+}
+
+// Saves an edited script (POST, because scripts are too long for a URL)
+function doPost(e) {
+  let out = { ok: false };
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const p = JSON.parse(e.postData.contents);
+    const allowed = ['Our Script (Victor Stark Style)', 'Reference Script'];
+    const sh = SpreadsheetApp.getActiveSpreadsheet().getSheets()[0];
+    const head = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
+    const ids = sh.getRange(1, 1, sh.getLastRow(), 1).getValues().map(r => String(r[0]));
+    const row = ids.indexOf(String(p.id)) + 1, col = head.indexOf(p.column) + 1;
+    if (row > 1 && col > 0 && allowed.indexOf(p.column) >= 0 && String(p.text).trim()) {
+      // leading ' stops formula injection
+      sh.getRange(row, col).setValue((/^[=+\-@]/.test(p.text) ? "'" : '') + p.text);
+      out.ok = true;
+    }
+  } finally { lock.releaseLock(); }
+  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
 }
 
 // Only ever returns a file that is linked in that sheet row
@@ -207,6 +240,8 @@ function label(n) {
 
 function show(n) {
   if (!rows.length) return;
+  if (!leaveEditor()) return void ($('pick').value = i);
+  setEditing(false);
   stopAll();
   i = (n + rows.length) % rows.length;
   $('pick').value = i;
@@ -272,7 +307,58 @@ async function playDrive(link) {
   }
 }
 
+// ---- copy and edit ----
+let isRefShown = false, editing = null;
+const column = () => isRefShown ? 'Reference Script' : 'Our Script (Victor Stark Style)';
+const scriptText = () => String(rows[i][column()]).replace(/<br>/g, '\n');
+
+function setEditing(on) {
+  $('editor').hidden = $('cancel').hidden = $('saveText').hidden = !on;
+  $('text').hidden = $('edit').hidden = on;
+  if (!on) editing = null;
+}
+// true if it is fine to leave the editor
+const leaveEditor = () => !editing || $('editor').value === editing.before || confirm('Discard your edits?');
+
+function startEdit() {
+  if (!rows.length) return;
+  stopAll();
+  editing = { n: i, column: column(), before: scriptText() };
+  $('editor').value = editing.before;
+  setEditing(true);
+  $('editor').focus();
+}
+
+async function copyScript() {
+  if (!rows.length) return;
+  try {
+    await navigator.clipboard.writeText(editing ? $('editor').value : scriptText());
+    $('copyText').textContent = 'Copied';
+  } catch { $('copyText').textContent = 'Copy failed' }
+  setTimeout(() => { $('copyText').textContent = 'Copy' }, 1500);
+}
+
+async function saveText() {
+  if (!editing) return;
+  if (!api) return $('setup').showModal();
+  const { n, column: col, before } = editing, text = $('editor').value;
+  if (!text.trim()) return void ($('status').textContent = 'The script is empty, so it was not saved.');
+  if (text === before) return setEditing(false);
+  const stored = String(rows[n][col]).includes('<br>') ? text.replace(/\n/g, '<br>') : text;
+  $('saveText').disabled = true;
+  $('status').textContent = 'Saving…';
+  try {
+    const res = await fetch(api, { method: 'POST', body: JSON.stringify({ id: rows[n]['#'], column: col, text: stored }) });
+    if (!(await res.json()).ok) throw 0;
+    rows[n][col] = stored;
+    if (editing && editing.n === n) { setEditing(false); view(isRefShown) }
+    $('status').textContent = 'Script updated in the sheet';
+  } catch { $('status').textContent = 'Not saved. Update the sheet script in ⋯ → Sheet setup.' }
+  $('saveText').disabled = false;
+}
+
 function view(isRef) {
+  isRefShown = isRef;
   const t = rows[i][isRef ? 'Reference Script' : 'Our Script (Victor Stark Style)'];
   const parts = String(t).replace(/<br>/g, '\n').match(/[^.!?\n]+[.!?]*|[.!?\n]+/g) || [];
   $('text').replaceChildren(...parts.map(x => Object.assign(document.createElement('span'), { textContent: x })));
@@ -295,6 +381,7 @@ function loadVoices() {
 
 function play(isRef, useVoice) {
   if (!rows.length) return;
+  if (editing) return void ($('status').textContent = 'Save or cancel your edit first');
   stopAll();
   view(isRef);
   const link = !isRef && !useVoice && driveAudio(rows[i]);
@@ -325,6 +412,7 @@ setInterval(() => $('ours').parentElement.classList.toggle('playing', speechSynt
 
 async function save(status) {
   if (!rows.length) return;
+  if (editing && status) return void ($('status').textContent = 'Save or cancel your edit first');
   if (!api) return $('setup').showModal();
   const n = i, comment = $('comment').value.trim();
   const q = new URLSearchParams({ id: rows[n]['#'], comment, ...(status && { status }) });
@@ -352,6 +440,10 @@ $('pick').onchange = e => { show(+e.target.value); $('menu').close() };
 $('ours').onclick = () => play(false);
 $('ref').onclick = () => play(true);
 $('stop').onclick = stopAll;
+$('edit').onclick = startEdit;
+$('copyText').onclick = copyScript;
+$('saveText').onclick = saveText;
+$('cancel').onclick = () => { if (leaveEditor()) setEditing(false) };
 $('askNo').onclick = () => $('ask').close();
 $('ok').onclick = () => save('Approved');
 $('no').onclick = () => save('Rejected');
